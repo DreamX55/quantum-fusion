@@ -6,16 +6,22 @@ try:
 except ImportError:
     from src.quantum_bottleneck import reuploading_quantum_circuit
 
+def _make_norm3d(num_channels, norm_type="batch"):
+    if norm_type == "group":
+        num_groups = 4 if num_channels % 4 == 0 else 1
+        return nn.GroupNorm(num_groups, num_channels)
+    return nn.BatchNorm3d(num_channels)
+
 class ConvBlock3D(nn.Module):
     """
     Standardized 3D Convolutional block.
-    Kernel: 3x3x3, Padding: 1, Stride: 1, followed by BatchNorm3d, ReLU, and MaxPool3d(2).
+    Kernel: 3x3x3, Padding: 1, Stride: 1, followed by Normalization, ReLU, and MaxPool3d(2).
     """
-    def __init__(self, in_channels, out_channels):
+    def __init__(self, in_channels, out_channels, norm_type="batch"):
         super().__init__()
         self.conv = nn.Sequential(
             nn.Conv3d(in_channels, out_channels, kernel_size=3, padding=1),
-            nn.BatchNorm3d(out_channels),
+            _make_norm3d(out_channels, norm_type),
             nn.ReLU(inplace=True),
             nn.MaxPool3d(2)
         )
@@ -130,26 +136,26 @@ class StandardizedBaseMultimodalModel(nn.Module):
     - decoder:        17,521 params
     TOTAL:            58,234 params (0.00% capacity variance)
     """
-    def __init__(self, latent_dim=32, q_features=24):
+    def __init__(self, latent_dim=32, q_features=24, norm_type="batch"):
         super().__init__()
         self.latent_dim = latent_dim
         
         # Dual 3D CNN Encoders
         self.mri_encoder = nn.Sequential(
-            ConvBlock3D(1, 8),
-            ConvBlock3D(8, 16),
-            ConvBlock3D(16, latent_dim)
+            ConvBlock3D(1, 8, norm_type=norm_type),
+            ConvBlock3D(8, 16, norm_type=norm_type),
+            ConvBlock3D(16, latent_dim, norm_type=norm_type)
         )
         self.ct_encoder = nn.Sequential(
-            ConvBlock3D(1, 8),
-            ConvBlock3D(8, 16),
-            ConvBlock3D(16, latent_dim)
+            ConvBlock3D(1, 8, norm_type=norm_type),
+            ConvBlock3D(8, 16, norm_type=norm_type),
+            ConvBlock3D(16, latent_dim, norm_type=norm_type)
         )
         
         # 3D Spatial Feature Map F
         self.spatial_fusion = nn.Sequential(
             nn.Conv3d(latent_dim * 2, latent_dim, kernel_size=1),
-            nn.BatchNorm3d(latent_dim),
+            _make_norm3d(latent_dim, norm_type),
             nn.ReLU(inplace=True)
         )
         
@@ -184,8 +190,8 @@ class ClassicalBaselineStandardized(StandardizedBaseMultimodalModel):
     Zero dead weights.
     Exact parameter count: 57,153.
     """
-    def __init__(self, latent_dim=32, q_features=24):
-        super().__init__(latent_dim=latent_dim, q_features=q_features)
+    def __init__(self, latent_dim=32, q_features=24, norm_type="batch"):
+        super().__init__(latent_dim=latent_dim, q_features=q_features, norm_type=norm_type)
         self.classical_surrogate = ClassicalSurrogateBottleneck(n_layers=3, n_features=8)
         
     def forward(self, mri, ct):
@@ -220,8 +226,8 @@ class FixedCQStandardized(StandardizedBaseMultimodalModel):
     Zero dead weights.
     Exact parameter count: 57,153.
     """
-    def __init__(self, latent_dim=32, q_features=24):
-        super().__init__(latent_dim=latent_dim, q_features=q_features)
+    def __init__(self, latent_dim=32, q_features=24, norm_type="batch"):
+        super().__init__(latent_dim=latent_dim, q_features=q_features, norm_type=norm_type)
         self.quantum_branch = QuantumBranchBottleneck()
         
     def forward(self, mri, ct):
@@ -255,8 +261,8 @@ class AdaptiveCCStandardized(StandardizedBaseMultimodalModel):
     z' = (1 - alpha) * z_C1 + alpha * z_C2.
     Exact parameter count: 58,234.
     """
-    def __init__(self, latent_dim=32, q_features=24):
-        super().__init__(latent_dim=latent_dim, q_features=q_features)
+    def __init__(self, latent_dim=32, q_features=24, norm_type="batch"):
+        super().__init__(latent_dim=latent_dim, q_features=q_features, norm_type=norm_type)
         self.classical_surrogate_1 = ClassicalSurrogateBottleneck(n_layers=3, n_features=8)
         self.classical_surrogate_2 = ClassicalSurrogateBottleneck(n_layers=3, n_features=8)
         self.router = AdaptiveCQRouter(in_features=latent_dim * 2, hidden_dim=16)
@@ -291,8 +297,8 @@ class AdaptiveCQStandardized(StandardizedBaseMultimodalModel):
     z' = (1 - alpha) * z_C + alpha * z_Q.
     Exact parameter count: 58,234.
     """
-    def __init__(self, latent_dim=32, q_features=24):
-        super().__init__(latent_dim=latent_dim, q_features=q_features)
+    def __init__(self, latent_dim=32, q_features=24, norm_type="batch"):
+        super().__init__(latent_dim=latent_dim, q_features=q_features, norm_type=norm_type)
         self.classical_surrogate = ClassicalSurrogateBottleneck(n_layers=3, n_features=8)
         self.quantum_branch = QuantumBranchBottleneck()
         self.router = AdaptiveCQRouter(in_features=latent_dim * 2, hidden_dim=16)

@@ -46,8 +46,9 @@ class MemoryCachedDataset(Dataset):
     Eliminates redundant disk I/O and CPU NIfTI decompressions across 30 epochs (120 epochs total).
     Reduces total experiment runtime from ~3.5 hours to ~12 minutes on RTX A2000.
     """
-    def __init__(self, base_dataset):
+    def __init__(self, base_dataset, augment=False):
         self.base_dataset = base_dataset
+        self.augment = augment
         self.cache = [None] * len(base_dataset)
         
     def __len__(self):
@@ -56,13 +57,28 @@ class MemoryCachedDataset(Dataset):
     def __getitem__(self, idx):
         if self.cache[idx] is None:
             item = self.base_dataset[idx]
-            # Detach and pin to CPU memory
+            # Strip MONAI MetaTensor subclass and pin to CPU memory
             self.cache[idx] = {
-                "mri": item["mri"].clone().detach().float(),
-                "ct": item["ct"].clone().detach().float(),
-                "mask": item["mask"].clone().detach().float()
+                "mri": item["mri"].as_subclass(torch.Tensor).clone().detach().float(),
+                "ct": item["ct"].as_subclass(torch.Tensor).clone().detach().float(),
+                "mask": item["mask"].as_subclass(torch.Tensor).clone().detach().float()
             }
-        return self.cache[idx]
+        sample = self.cache[idx]
+        if not self.augment:
+            return sample
+
+        mri = sample["mri"].clone()
+        ct = sample["ct"].clone()
+        mask = sample["mask"].clone()
+        for dim in (1, 2, 3):
+            if random.random() < 0.5:
+                mri = torch.flip(mri, dims=(dim,))
+                ct = torch.flip(ct, dims=(dim,))
+                mask = torch.flip(mask, dims=(dim,))
+        if random.random() < 0.5:
+            mri = mri * random.uniform(0.9, 1.1)
+            ct = ct * random.uniform(0.9, 1.1)
+        return {"mri": mri, "ct": ct, "mask": mask}
 
 def preload_dataset(cached_dataset, split_name="Dataset"):
     """Pre-populates the RAM cache for smooth uninterrupted epoch iterations."""
@@ -174,14 +190,14 @@ def run_experiment_a_v2(epochs=30, batch_size=2, lr=5e-4, weight_decay=1e-4, see
     raw_train = SynthRADDataset(data_dir="data", split="train", seed=seed, val_ratio=0.2, transform=get_transforms())
     raw_val = SynthRADDataset(data_dir="data", split="val", seed=seed, val_ratio=0.2, transform=get_transforms())
     
-    train_dataset = MemoryCachedDataset(raw_train)
-    val_dataset = MemoryCachedDataset(raw_val)
+    train_dataset = MemoryCachedDataset(raw_train, augment=True)
+    val_dataset = MemoryCachedDataset(raw_val, augment=False)
     
     print("Pre-caching dataset into memory to accelerate 30-epoch training...")
     preload_dataset(train_dataset, "Train Set")
     preload_dataset(val_dataset, "Validation Set")
     
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=False, num_workers=0, pin_memory=False)
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=False)
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=0, pin_memory=False)
     
     os.makedirs("results", exist_ok=True)
@@ -236,7 +252,7 @@ def run_experiment_a_v2(epochs=30, batch_size=2, lr=5e-4, weight_decay=1e-4, see
         print("#" * 85)
         
         set_seed(seed) # Reset seed before each model initialization for exact parity
-        model = cfg["model_cls"]().to(device)
+        model = cfg["model_cls"](norm_type="group").to(device)
         total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(f"Trainable Parameters: {total_params:,} (Target: {expected_params:,})")
         assert total_params == expected_params, f"Parameter mismatch for {model_name}! Expected {expected_params:,}, got {total_params:,}"

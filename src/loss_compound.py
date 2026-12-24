@@ -33,7 +33,7 @@ class CompoundBCEDiceLoss(nn.Module):
     lambda(t) decays smoothly from lambda_init (1.0) to lambda_min (0.01) over the first 10 epochs,
     and remains at lambda_min (0.01) for epochs 11 to 30.
     """
-    def __init__(self, lambda_init=1.0, lambda_min=0.01, decay_epochs=10, total_epochs=30, epsilon=1e-5):
+    def __init__(self, lambda_init=1.0, lambda_min=0.01, decay_epochs=10, total_epochs=30, epsilon=1e-5, beta_q=0.0, q_cost_scale=1.0):
         super().__init__()
         self.bce = nn.BCELoss()
         self.soft_dice = SoftDiceLoss(epsilon=epsilon)
@@ -41,8 +41,11 @@ class CompoundBCEDiceLoss(nn.Module):
         self.lambda_min = float(lambda_min)
         self.decay_epochs = int(decay_epochs)
         self.total_epochs = int(total_epochs)
+        self.beta_q = float(beta_q)
+        self.q_cost_scale = float(q_cost_scale)
         self.current_epoch = 0
         self.lambda_t = self.lambda_init
+        self.last_q_cost = 0.0
         
     def get_lambda(self, epoch=None, step=None, steps_per_epoch=None):
         """
@@ -100,8 +103,11 @@ class CompoundBCEDiceLoss(nn.Module):
         
         if alpha is not None and isinstance(alpha, torch.Tensor) and alpha.requires_grad:
             alpha_penalty = torch.mean((alpha - 0.5) ** 2)
-            loss_penalty = self.lambda_t * alpha_penalty
+            q_cost = self.beta_q * self.q_cost_scale * torch.mean(alpha)
+            self.last_q_cost = float(q_cost.detach().item())
+            loss_penalty = self.lambda_t * alpha_penalty + q_cost
         else:
+            self.last_q_cost = 0.0
             loss_penalty = torch.tensor(0.0, device=y_pred.device)
             
         loss_total = loss_task + loss_penalty

@@ -21,14 +21,18 @@ class DualTaskLoss(nn.Module):
     def __init__(
         self,
         lambda_seg=1.0,
+        lambda_cls=1.0,
         lambda_init=1.0,
         lambda_min=0.01,
         decay_epochs=10,
         total_epochs=20,
-        epsilon=1e-5
+        epsilon=1e-5,
+        beta_q=0.0,
+        q_cost_scale=1.0
     ):
         super().__init__()
         self.lambda_seg = float(lambda_seg)
+        self.lambda_cls = float(lambda_cls)
         self.cls_criterion = nn.CrossEntropyLoss()
         self.bce = nn.BCELoss()
         self.soft_dice = SoftDiceLoss(epsilon=epsilon)
@@ -37,8 +41,11 @@ class DualTaskLoss(nn.Module):
         self.lambda_min = float(lambda_min)
         self.decay_epochs = int(decay_epochs)
         self.total_epochs = int(total_epochs)
+        self.beta_q = float(beta_q)
+        self.q_cost_scale = float(q_cost_scale)
         self.current_epoch = 0
         self.lambda_t = self.lambda_init
+        self.last_q_cost = 0.0
         
     def get_lambda(self, epoch=None, step=None, steps_per_epoch=None):
         if step is not None and steps_per_epoch is not None and steps_per_epoch > 0:
@@ -89,18 +96,21 @@ class DualTaskLoss(nn.Module):
                 l_dice = self.soft_dice(seg_pred, seg_target)
                 l_seg = l_bce + l_dice
         
-        # 3. Annealed Anti-Collapse Penalty
-        if alpha is not None:
+        # 3. Annealed Anti-Collapse Penalty + Explicit Quantum Resource Cost (beta * C_Q)
+        if alpha is not None and isinstance(alpha, torch.Tensor) and alpha.requires_grad:
             penalty = torch.mean((alpha - 0.5) ** 2)
-            anti_collapse = self.lambda_t * penalty
+            q_cost = self.beta_q * self.q_cost_scale * torch.mean(alpha)
+            self.last_q_cost = float(q_cost.detach().item())
+            anti_collapse = self.lambda_t * penalty + q_cost
         else:
+            self.last_q_cost = 0.0
             penalty = torch.tensor(0.0, device=seg_pred.device)
             anti_collapse = torch.tensor(0.0, device=seg_pred.device)
             
         # 4. Total Multi-Task Loss
         if self.lambda_seg > 0.0:
-            l_total = l_cls + (self.lambda_seg * l_seg) + anti_collapse
+            l_total = (self.lambda_cls * l_cls) + (self.lambda_seg * l_seg) + anti_collapse
         else:
-            l_total = l_cls + anti_collapse
+            l_total = (self.lambda_cls * l_cls) + anti_collapse
         
         return l_total, l_cls, l_seg, l_bce, l_dice, penalty, self.lambda_t

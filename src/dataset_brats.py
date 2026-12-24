@@ -68,11 +68,17 @@ class BraTS2021Dataset(Dataset):
         seg_path = os.path.join(sub_dir, f"{sub_id}_{MODALITY_FILENAMES['seg']}")
         seg_data = nib.load(seg_path).get_fdata(dtype=np.float32)
         wt_mask = (seg_data > 0).astype(np.float32)[np.newaxis, ...]
+        wt_voxels = float((seg_data > 0).sum())
+        et_voxels = float((seg_data == 4).sum())
+        et_ratio = et_voxels / max(wt_voxels, 1.0)
         
         data = {
             "image": torch.from_numpy(stacked_images),
             "mask": torch.from_numpy(wt_mask),
-            "subject_id": sub_id
+            "subject_id": sub_id,
+            "et_ratio": et_ratio,
+            "et_voxels": et_voxels,
+            "wt_voxels": wt_voxels,
         }
         
         if self.transform:
@@ -80,8 +86,12 @@ class BraTS2021Dataset(Dataset):
             
         return data
 
+def _nonzero_fg(x):
+    return x != 0
+
 def get_brats_transforms():
     return transforms.Compose([
+        transforms.CropForegroundd(keys=["image", "mask"], source_key="image", select_fn=_nonzero_fg, margin=4),
         transforms.Resized(keys=["image", "mask"], spatial_size=(64, 64, 64), mode=["trilinear", "nearest"]),
         transforms.EnsureTyped(keys=["image", "mask"])
     ])
